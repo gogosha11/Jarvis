@@ -3,6 +3,12 @@ setlocal
 cd /d "%~dp0"
 title Jarvis build
 set "JARVIS_GITHUB_REPO=gogosha11/Jarvis"
+set "ICON_OPTION="
+set "ICON_DATA_OPTION="
+if exist "jarvis.ico" (
+  set "ICON_OPTION=--icon jarvis.ico"
+  set "ICON_DATA_OPTION=--add-data jarvis.ico;."
+)
 
 where py >nul 2>&1
 if errorlevel 1 (
@@ -31,14 +37,15 @@ if exist ".env" (
 ".buildenv\Scripts\python.exe" -m PyInstaller ^
   --noconfirm --clean --onedir --windowed ^
   --name Jarvis ^
-  --icon jarvis.ico ^
+  %ICON_OPTION% ^
   --add-data "app.py;." ^
   %SECRET_OPTION% ^
-  --add-data "jarvis.ico;." ^
+  %ICON_DATA_OPTION% ^
   jarvis_entry.py
 
 if exist "voise" xcopy /e /i /y "voise" "dist\Jarvis\voise" >nul
 if exist "voice" xcopy /e /i /y "voice" "dist\Jarvis\voice" >nul
+if exist "fish_voice_id_example.png" copy /y "fish_voice_id_example.png" "dist\Jarvis\fish_voice_id_example.png" >nul
 
 if exist "dist\Jarvis-windows.zip" del /q "dist\Jarvis-windows.zip"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Compress-Archive -Path 'dist\Jarvis\*' -DestinationPath 'dist\Jarvis-windows.zip' -Force"

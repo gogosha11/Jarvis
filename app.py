@@ -77,7 +77,7 @@ _load_embedded_secrets()
 
 
 APP_TITLE = "Джарвис — голосовой ассистент"
-APP_VERSION = "2.9.0"
+APP_VERSION = "2.10.0"
 try:
     JARVIS_VOLUME = float(os.getenv("JARVIS_VOLUME", "1.0"))
 except ValueError:
@@ -1215,11 +1215,104 @@ def schedule_youtube_controls():
     threading.Thread(target=press_mute_toggle, daemon=True).start()
 
 
+def _parse_shutdown_delay(text):
+    """Return a Windows shutdown delay in seconds, or None for immediate."""
+    match = re.search(
+        r"\bчерез\s+(\d+(?:[.,]\d+)?)\s*"
+        r"(секунд(?:у|ы)?|с|минут(?:у|ы)?|м|час(?:а|ов)?|ч)\b",
+        text,
+        re.I,
+    )
+    if not match:
+        return None
+    amount = float(match.group(1).replace(",", "."))
+    unit = match.group(2).casefold()
+    multiplier = 1 if unit.startswith(("сек", "с")) else (
+        60 if unit.startswith(("мин", "м")) else 3600
+    )
+    return max(1, min(315360000, round(amount * multiplier)))
+
+
+def handle_shutdown_command(command):
+    """Handle explicit computer shutdown, delayed shutdown, and cancellation."""
+    text = re.sub(r"\s+", " ", (command or "").casefold()).strip()
+    cancel_phrases = (
+        "отмени выключение",
+        "отменить выключение",
+        "отмена выключения",
+        "отмени выключение компьютера",
+        "отменить выключение компьютера",
+        "отмена выключения компьютера",
+        "отмени завершение работы",
+        "отменить завершение работы",
+        "не выключай компьютер",
+        "отмени выключение пк",
+        "отменить выключение пк",
+    )
+    if any(phrase in text for phrase in cancel_phrases):
+        if os.name != "nt":
+            return "Отмена выключения доступна только в Windows."
+        try:
+            result = subprocess.run(
+                ["shutdown.exe", "/a"],
+                capture_output=True,
+                text=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                timeout=8,
+            )
+            if result.returncode == 0:
+                return jarvis_ack("отменяю запланированное выключение")
+            return "Запланированного выключения нет или его уже нельзя отменить."
+        except (OSError, subprocess.SubprocessError):
+            return "Не удалось отменить выключение компьютера."
+
+    computer_words = (
+        "компьютер", "компа", "комп", "пк", "систему", "ноутбук", "виндовс", "windows",
+    )
+    shutdown_words = (
+        "выключи", "выключить", "заверши работу", "завершение работы",
+        "выключение", "выруби", "отключи компьютер",
+    )
+    if not any(word in text for word in computer_words):
+        return None
+    if not any(word in text for word in shutdown_words):
+        return None
+    if os.name != "nt":
+        return "Завершение работы доступно только в Windows."
+    delay = _parse_shutdown_delay(text)
+    try:
+        subprocess.run(
+            ["shutdown.exe", "/s", "/t", str(delay or 0)],
+            capture_output=True,
+            text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=8,
+            check=True,
+        )
+        if delay:
+            if delay >= 3600 and delay % 3600 == 0:
+                amount = delay // 3600
+                unit = "час" if amount == 1 else "часов"
+            elif delay >= 60 and delay % 60 == 0:
+                amount = delay // 60
+                unit = "минуту" if amount == 1 else "минут"
+            else:
+                amount = delay
+                unit = "секунду" if amount == 1 else "секунд"
+            return jarvis_ack(f"выключаю компьютер через {amount} {unit}")
+        return jarvis_ack("завершаю работу компьютера")
+    except (OSError, subprocess.SubprocessError):
+        return "Не удалось запланировать выключение компьютера."
+
+
 def perform_input_action(command):
     text = command.lower().strip()
     try:
         import ctypes
         user32 = ctypes.windll.user32 if os.name == "nt" else None
+        shutdown_reply = handle_shutdown_command(text)
+        if shutdown_reply:
+            return shutdown_reply
         # Yandex Music on this laptop is controlled by Fn+F5/F6/F7:
         # previous, next, and play/pause. Handle these phrases before the
         # generic keyboard parser so "пауза" does not get sent to Jarvis.
@@ -1278,6 +1371,14 @@ def perform_input_action(command):
                 user32.keybd_event(0xAD, 0, 0, 0)
                 user32.keybd_event(0xAD, 0, 2, 0)
             return jarvis_ack("включаю звук", 1)
+        absolute_volume_request = re.search(
+            r"(?:громкость|звук)\s*(?:на|до|в)?\s*\d{1,3}\s*(?:процент(?:а|ов)?|%)?",
+            text,
+        ) and not any(phrase in text for phrase in (
+            "увеличь", "прибавь", "сделай громче", "уменьши", "убавь", "сделай тише",
+        ))
+        if absolute_volume_request:
+            return set_system_volume(text, user32)
         if any(phrase in text for phrase in (
             "увеличь громкость", "сделай громче", "громче", "прибавь громкость",
         )):
@@ -1286,10 +1387,6 @@ def perform_input_action(command):
             "уменьши громкость", "сделай тише", "тише", "убавь громкость",
         )):
             return change_system_volume(text, user32, 0xAE, "уменьшаю")
-        if re.search(r"(?:громкость|звук).{0,12}\b(?:на\s*)?\d{1,3}\s*процент", text) or re.search(
-            r"\bгромкость\s+\d{1,3}\b", text
-        ):
-            return set_system_volume(text, user32)
         if "левую кнопку мыши" in text or "левая кнопка мыши" in text:
             if user32:
                 user32.mouse_event(0x0002, 0, 0, 0, 0)
@@ -1371,9 +1468,12 @@ def change_system_volume(text, user32, virtual_key, action):
 
 
 def set_system_volume(text, user32):
-    match = re.search(r"(?:громкость|звук).*?(?:на\s*)?(\d{1,3})\s*(?:процент|%)?", text)
+    match = re.search(
+        r"(?:громкость|звук)\s*(?:на|до|в)?\s*(\d{1,3})\s*(?:процент(?:а|ов)?|%)?",
+        text,
+    )
     if not match:
-        match = re.search(r"громкость\s+(\d{1,3})", text)
+        match = re.search(r"\b(?:на|до)\s+(\d{1,3})\s*(?:процент(?:а|ов)?|%)?", text)
     if not match:
         return "Скажите, например: громкость на 60 процентов."
     percent = max(0, min(100, int(match.group(1))))
@@ -1384,17 +1484,25 @@ def set_system_volume(text, user32):
             endpoint = speakers.EndpointVolume
             endpoint.SetMasterVolumeLevelScalar(percent / 100.0, None)
             return jarvis_ack(f"устанавливаю громкость {percent} процентов")
-        except Exception:
-            pass
+        except Exception as error:
+            volume_error = error
+        else:
+            volume_error = None
     # Fallback when the optional Windows audio API is unavailable.
     if user32:
-        for _ in range(20):
+        # The multimedia volume keys are a coarse fallback only. Reset to
+        # zero, then use 2% steps; pycaw above remains the exact path.
+        for _ in range(50):
             user32.keybd_event(0xAE, 0, 0, 0)
             user32.keybd_event(0xAE, 0, 2, 0)
-        for _ in range(round(percent / 5)):
+        for _ in range(round(percent / 2)):
             user32.keybd_event(0xAF, 0, 0, 0)
             user32.keybd_event(0xAF, 0, 2, 0)
-    return f"Устанавливаю громкость примерно на {percent} процентов."
+        return f"Устанавливаю громкость на {percent} процентов."
+    return (
+        f"Не удалось точно установить громкость на {percent} процентов"
+        + (f": {volume_error}" if os.name == "nt" else ".")
+    )
 
 
 def open_url(url):

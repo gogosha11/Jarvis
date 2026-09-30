@@ -16,9 +16,12 @@ from email.message import EmailMessage
 
 import requests
 from PySide6.QtCore import (
-    QEasingCurve, QPointF, QPropertyAnimation, Qt, QTimer, Signal, QSettings,
+    QEasingCurve, QPointF, QPropertyAnimation, Qt, QTimer, Signal, QSettings, QUrl,
 )
-from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import (
+    QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen,
+    QDesktopServices, QPixmap,
+)
 from PySide6.QtWidgets import (
     QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
     QCheckBox, QColorDialog, QComboBox, QDialog, QLineEdit, QMessageBox,
@@ -34,7 +37,11 @@ UPDATE_API_URL = os.getenv(
     "JARVIS_UPDATE_API_URL",
     f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
 )
-APP_VERSION = "2.9.0"
+APP_VERSION = "2.10.0"
+FISH_VOICE_ID_HELP_URL = (
+    "https://fish.audio/ru/m/4c3eaacc1a0545cdb0295bfddf3e3785/"
+)
+CUSTOM_VOICE_SENTINEL = "__jarvis_custom_voice__"
 WINDOW_BUTTON_SIZE = 43
 
 
@@ -1367,6 +1374,7 @@ Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue
         voice_title.setStyleSheet("color:#d0dcf2; font-size:12px;")
         p.addWidget(voice_title)
         self.voice_choice = QComboBox()
+        self.voice_choice.addItem("➕  Добавить свой голос", CUSTOM_VOICE_SENTINEL)
         self.voice_profiles = (
             ("Джарвис (базовый, локальный)", ""),
             ("Мита (Mita / Miside)", "6dc11f3f67a543f6ad4537a4a347e224"),
@@ -1378,9 +1386,13 @@ Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue
         )
         for name, voice_id in self.voice_profiles:
             self.voice_choice.addItem(name, voice_id)
-        saved_voice = QSettings("Jarvis", "JarvisAssistant").value("voice_id", "")
+        settings = QSettings("Jarvis", "JarvisAssistant")
+        saved_voice = str(settings.value("voice_id", "") or "").strip()
+        saved_custom_voice = str(settings.value("custom_voice_id", "") or "").strip()
         saved_index = self.voice_choice.findData(saved_voice)
-        self.voice_choice.setCurrentIndex(max(0, saved_index))
+        if saved_custom_voice and saved_voice == saved_custom_voice:
+            saved_index = 0
+        self.voice_choice.setCurrentIndex(saved_index if saved_index >= 0 else 1)
         self.voice_choice.currentIndexChanged.connect(self.save_voice_choice)
         self.voice_choice.setStyleSheet(
             "QComboBox { color:#dce8ff; background:#142746; border:1px solid #315486; "
@@ -1389,6 +1401,59 @@ Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue
             "selection-background-color:#2d65a6; }"
         )
         p.addWidget(self.voice_choice)
+        self.custom_voice_panel = QWidget()
+        custom_layout = QVBoxLayout(self.custom_voice_panel)
+        custom_layout.setContentsMargins(0, 4, 0, 0)
+        custom_layout.setSpacing(7)
+        custom_title = QLabel("ID вашего голоса Fish Audio")
+        custom_title.setStyleSheet("color:#d0dcf2; font-size:12px;")
+        custom_layout.addWidget(custom_title)
+        custom_row = QHBoxLayout()
+        self.custom_voice_id = QLineEdit()
+        self.custom_voice_id.setText(saved_custom_voice)
+        self.custom_voice_id.setPlaceholderText("Например: 4c3eaacc1a0545cdb0295bfddf3e3785")
+        self.custom_voice_id.setClearButtonEnabled(True)
+        custom_row.addWidget(self.custom_voice_id, 1)
+        self.save_custom_voice_button = QPushButton("Сохранить")
+        self.save_custom_voice_button.clicked.connect(self.save_custom_voice)
+        custom_row.addWidget(self.save_custom_voice_button)
+        custom_layout.addLayout(custom_row)
+        instruction = QLabel(
+            "Как найти ID: откройте страницу голоса Fish Audio → "
+            "<a href=\"https://fish.audio/ru/m/4c3eaacc1a0545cdb0295bfddf3e3785/\">"
+            "разработчик</a> → <b>API песочница</b> → выберите модель "
+            "<b>S2.1 Pro Free</b> → скопируйте значение <b>Your voice ID</b> "
+            "из примера запроса."
+        )
+        instruction.setOpenExternalLinks(False)
+        instruction.linkActivated.connect(
+            lambda url: QDesktopServices.openUrl(QUrl(url))
+        )
+        instruction.setWordWrap(True)
+        instruction.setStyleSheet("color:#9db1d5; font-size:10px;")
+        custom_layout.addWidget(instruction)
+        self.custom_voice_image_toggle = QPushButton("Показать пример на скриншоте")
+        self.custom_voice_image_toggle.setStyleSheet(self.secondary_button_style())
+        self.custom_voice_image_toggle.clicked.connect(self.toggle_custom_voice_image)
+        custom_layout.addWidget(self.custom_voice_image_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+        self.custom_voice_image = QLabel()
+        self.custom_voice_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.custom_voice_image.setWordWrap(True)
+        self.custom_voice_image.setStyleSheet(
+            "QLabel { background:rgba(4,12,29,130); border:1px solid #315486; "
+            "border-radius:7px; padding:6px; }"
+        )
+        self.custom_voice_image.setVisible(False)
+        self.custom_voice_pixmap = QPixmap(
+            str(self._resource_path("fish_voice_id_example.png"))
+        )
+        if not self.custom_voice_pixmap.isNull():
+            self.custom_voice_image.setPixmap(self.custom_voice_pixmap)
+        else:
+            self.custom_voice_image.setText("Пример изображения не найден в сборке.")
+        custom_layout.addWidget(self.custom_voice_image)
+        self.custom_voice_panel.setVisible(saved_index == 0)
+        p.addWidget(self.custom_voice_panel)
         self.voice_notice = QLabel(
             "⚠ Другие голоса работают только в онлайн-режиме через Fish Audio. "
             "В локальном режиме доступен базовый голос Джарвиса."
@@ -1433,8 +1498,14 @@ Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue
         p.addLayout(row)
         self.volume = QSlider(Qt.Orientation.Horizontal)
         self.volume.setRange(0, 100)
-        self.volume.setValue(80)
+        saved_volume = settings.value("jarvis_volume_percent", 80, type=int)
+        self.volume.setValue(max(0, min(100, int(saved_volume))))
         self.volume.valueChanged.connect(lambda value: self.volume_value.setText(f"{value}%"))
+        self.volume.valueChanged.connect(
+            lambda value: QSettings("Jarvis", "JarvisAssistant").setValue(
+                "jarvis_volume_percent", value
+            )
+        )
         self.volume.setStyleSheet(
             "QSlider::groove:horizontal { height:6px; background:rgba(91,124,177,80); border-radius:3px; }"
             "QSlider::sub-page:horizontal { background:#56bfff; border-radius:3px; }"
@@ -1574,14 +1645,50 @@ Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue
 
     def save_voice_choice(self, index):
         voice_id = self.voice_choice.itemData(index) or ""
-        QSettings("Jarvis", "JarvisAssistant").setValue("voice_id", voice_id)
+        settings = QSettings("Jarvis", "JarvisAssistant")
+        is_custom = voice_id == CUSTOM_VOICE_SENTINEL
+        if is_custom:
+            voice_id = str(settings.value("custom_voice_id", "") or "").strip()
+        settings.setValue("voice_id", voice_id)
+        self.custom_voice_panel.setVisible(is_custom)
         self.voice_notice.setVisible(bool(voice_id))
-        if voice_id:
+        if is_custom and not voice_id:
+            self.set_status_message("Вставьте ID голоса Fish Audio и нажмите «Сохранить».")
+        elif voice_id:
             self.set_status_message(
                 "Выбран онлайн-голос. Для него нужен интернет и ключ Fish Audio."
             )
         else:
             self.set_status_message("Выбран базовый локальный голос Джарвиса.")
+
+    def save_custom_voice(self):
+        voice_id = self.custom_voice_id.text().strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", voice_id):
+            self.set_status_message(
+                "ID голоса выглядит неверно. Вставьте значение Your voice ID из Fish Audio."
+            )
+            return
+        settings = QSettings("Jarvis", "JarvisAssistant")
+        settings.setValue("custom_voice_id", voice_id)
+        settings.setValue("voice_id", voice_id)
+        self.voice_choice.setCurrentIndex(0)
+        self.voice_notice.setVisible(True)
+        self.set_status_message("Ваш голос сохранён и выбран для ответов Джарвиса.")
+
+    def toggle_custom_voice_image(self):
+        visible = not self.custom_voice_image.isVisible()
+        self.custom_voice_image.setVisible(visible)
+        self.custom_voice_image_toggle.setText(
+            "Свернуть пример" if visible else "Показать пример на скриншоте"
+        )
+        if visible and not self.custom_voice_pixmap.isNull():
+            width = max(300, self.custom_voice_panel.width() - 24)
+            self.custom_voice_image.setPixmap(
+                self.custom_voice_pixmap.scaled(
+                    width, 430, Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
 
     def show_login_dialog(self):
         dialog = AuthDialog(
@@ -1648,6 +1755,9 @@ Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue
                 app_file = candidates[0]
         env = os.environ.copy()
         env["JARVIS_VOLUME"] = str(self.volume.value() / 100)
+        QSettings("Jarvis", "JarvisAssistant").setValue(
+            "jarvis_volume_percent", self.volume.value()
+        )
         env["JARVIS_MICROPHONE_INDEX"] = str(self.microphone.currentData() or "")
         keyword = self.keyword.text().strip() or "Джарвис"
         QSettings("Jarvis", "JarvisAssistant").setValue("wake_keyword", keyword)
